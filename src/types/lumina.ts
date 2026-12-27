@@ -256,3 +256,69 @@ export interface CommitmentVerifyApiResponse {
   message: string;
 }
 
+export interface GeoAnmRecord {
+  codigoExpediente: string;
+  titular: string;
+  mineral: string;
+  municipio: string;
+  departamento: string;
+  codigoDane: string;
+  datasetId: string;
+  portalUrl: string;
+}
+
+export interface GeoAnmResponse {
+  fetchedAt: string;
+  datasetKey: "titulos" | "are";
+  datasetId: string;
+  datasetName: string;
+  entity: string;
+  portalUrl: string;
+  selectedDepartment: string;
+  departments: Array<{ name: string; count: number }>;
+  topMinerals: Array<{ name: string; count: number }>;
+  records: GeoAnmRecord[];
+}
+
+export interface ModelManifestEntry {
+  id: string;
+  endpoint: string;
+  purpose: string;
+  apiVersion: string;
+  guardrail: string;
+  requiresPaidKey: boolean;
+}
+
+export interface EcosystemSyncResponse {
+  syncedAt: string;
+  manifestId: string;
+  manifestDigest: string;
+  anm: {
+    online: boolean;
+    latencyMs: number;
+    entity: string;
+    portalHost: string;
+    totalRecords: number;
+    datasetCount: number;
+    error: string | null;
+  };
+  gemini: {
+    keyConfigured: boolean;
+    serverSideOnly: true;
+    antiHallucinationEnforced: true;
+  };
+  geoVision: {
+    anmLiveDataReady: true;
+    googleMapsKeyConfigured: boolean;
+  };
+  zkpOracle: {
+    groupId: string;
+    algorithm: string;
+    witnessLocation: "browser-memory-only";
+    environment: "staging-verificable";
+    mainnetContractActive: false;
+  };
+  models: ModelManifestEntry[];
+}
+
+

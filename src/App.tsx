@@ -10,7 +10,7 @@ import type {
 } from "./types/lumina";
 import OverviewView from "./components/OverviewView";
 import InventoryView from "./components/InventoryView";
-import AnmReportView from "./components/AnmReportView";
+import AnmReportView, { type AnmReportPrefill } from "./components/AnmReportView";
 import OracleZkpView from "./components/OracleZkpView";
 import EvaluatorView from "./components/EvaluatorView";
 import InterpreterView from "./components/InterpreterView";
@@ -68,6 +68,7 @@ export default function App() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<InventoryRecord | null>(null);
   const [evaluatorPrefill, setEvaluatorPrefill] = useState<InventoryRecord | null>(null);
+  const [anmPrefill, setAnmPrefill] = useState<AnmReportPrefill | null>(null);
 
   const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(true);
 
@@ -286,13 +287,23 @@ export default function App() {
         {activeTab === "anm" && (
           <AnmReportView
             hasGeminiKey={hasGeminiKey}
+            anmPrefill={anmPrefill}
             anmRecords={records.filter(
               (r) => r.kind === "documento_anm" || r.phase === 1 || r.phase === 5,
             )}
           />
         )}
 
-        {activeTab === "oracle" && <OracleZkpView records={records} />}
+        {activeTab === "oracle" && (
+          <OracleZkpView
+            records={records}
+            onNavigate={handleNavigate}
+            onSendToAnmReport={(prefill) => {
+              setAnmPrefill(prefill);
+              setActiveTab("anm");
+            }}
+          />
+        )}
 
         {activeTab === "evaluador" && (
           <EvaluatorView prefillRecord={evaluatorPrefill} hasGeminiKey={hasGeminiKey} />

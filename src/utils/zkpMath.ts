@@ -306,10 +306,11 @@ export async function buildMerkleTree(
   while (level.length > 1) {
     const nextLevel: Array<{ hash: string; indices: number[] }> = [];
     for (let i = 0; i < level.length; i += 2) {
+      const hasRight = i + 1 < level.length;
       const left = level[i];
-      const right = level[i + 1] ?? level[i]; // duplicate last node if odd
+      const right = hasRight ? level[i + 1] : left; // duplicate hash only for odd trailing node
 
-      if (i + 1 < level.length) {
+      if (hasRight) {
         for (const idx of left.indices) {
           proofs[idx].push({ position: "right", hash: right.hash });
         }
@@ -325,7 +326,7 @@ export async function buildMerkleTree(
       const parentHash = await hashMerkleNode(left.hash, right.hash, sha256Hex);
       nextLevel.push({
         hash: parentHash,
-        indices: [...left.indices, ...right.indices],
+        indices: hasRight ? [...left.indices, ...right.indices] : [...left.indices],
       });
     }
     level = nextLevel;

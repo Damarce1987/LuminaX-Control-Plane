@@ -25,9 +25,18 @@ import type {
 import { isSafeHttpUrl } from "../utils/secretScanner";
 import AnmStatusChart from "./AnmStatusChart";
 
+export interface AnmReportPrefill {
+  tituloMinero: string;
+  operador: string;
+  departamento: string;
+  municipio: string;
+  mineral: string;
+}
+
 interface AnmReportViewProps {
   hasGeminiKey: boolean;
   anmRecords: InventoryRecord[];
+  anmPrefill?: AnmReportPrefill | null;
 }
 
 const STORAGE_HISTORY_KEY = "luminax_anm_reports_v1";
@@ -179,13 +188,21 @@ function loadHistory(): AnmReportApiResponse[] {
   }
 }
 
-export default function AnmReportView({ hasGeminiKey, anmRecords }: AnmReportViewProps) {
+export default function AnmReportView({
+  hasGeminiKey,
+  anmRecords,
+  anmPrefill,
+}: AnmReportViewProps) {
   const [reportType, setReportType] = useState(REPORT_TYPES[0]);
-  const [tituloMinero, setTituloMinero] = useState("");
-  const [operador, setOperador] = useState("LuminaX Recursos & Tecnología");
-  const [departamento, setDepartamento] = useState("");
-  const [municipio, setMunicipio] = useState("");
-  const [mineral, setMineral] = useState("Oro / Cobre / Minerales metálicos");
+  const [tituloMinero, setTituloMinero] = useState(anmPrefill?.tituloMinero ?? "");
+  const [operador, setOperador] = useState(
+    anmPrefill?.operador ?? "LuminaX Recursos & Tecnología",
+  );
+  const [departamento, setDepartamento] = useState(anmPrefill?.departamento ?? "");
+  const [municipio, setMunicipio] = useState(anmPrefill?.municipio ?? "");
+  const [mineral, setMineral] = useState(
+    anmPrefill?.mineral ?? "Oro / Cobre / Minerales metálicos",
+  );
   const [etapa, setEtapa] = useState(STAGES[0]);
   const [areaHectareas, setAreaHectareas] = useState("");
   const [coordenadas, setCoordenadas] = useState("");
@@ -260,6 +277,15 @@ export default function AnmReportView({ hasGeminiKey, anmRecords }: AnmReportVie
       // ignore storage quota errors
     }
   }, [history]);
+
+  useEffect(() => {
+    if (!anmPrefill) return;
+    setTituloMinero(anmPrefill.tituloMinero);
+    setOperador(anmPrefill.operador);
+    setDepartamento(anmPrefill.departamento);
+    setMunicipio(anmPrefill.municipio);
+    setMineral(anmPrefill.mineral);
+  }, [anmPrefill]);
 
   const toggleSupport = (label: string) => {
     setCheckedSupports((prev) =>

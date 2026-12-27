@@ -37,6 +37,9 @@ const ALLOWED_LANG_CODES = new Set([
 
 const ALLOWED_VOICES = new Set(["Kore", "Puck", "Charon", "Fenrir", "Zephyr"]);
 
+const ANTI_HALLUCINATION_DIRECTIVE =
+  " REGLA ESTRICTA ANTI-ALUCINACIÓN (LuminaX Orden Interno): No inventes bajo ninguna circunstancia NIT, números de resolución, radicados, fechas de aprobación, direcciones de contratos en Solana, códigos DANE, coordenadas geográficas ni nombres de funcionarios. Si un dato no fue provisto explícitamente o no proviene de una fuente oficial verificada en tiempo real, responde exactamente 'Pendiente de soporte oficial' o 'No verificado'.";
+
 function getApiKey(): string | undefined {
   const key = process.env.GEMINI_API_KEY?.trim();
   return key && key.length > 0 ? key : undefined;
@@ -460,7 +463,8 @@ async function startServer() {
           model: "gemini-helium",
           store: false,
           system_instruction:
-            "Eres un especialista sénior en derecho minero colombiano y cumplimiento técnico ante la Agencia Nacional de Minería (ANM). Redacta reportes formales, rigurosos y realistas en español con base exclusivamente en los datos entregados. Aplica referencias normativas pertinentes de Colombia (Ley 685 de 2001 / Código de Minas, Registro Minero Nacional / AnnA Minería, Programa de Trabajos y Obras - PTO, Formato Básico Minero - FBM, Licencia Ambiental / Plan de Manejo Ambiental, póliza minero-ambiental, canon superficiario, regalías, sistema de coordenadas MAGNA-SIRGAS Origen Nacional y controles de trazabilidad/custodia si involucra activos RWA). Nunca inventes números de resolución, radicados ni certificados inexistentes: si falta un soporte o radicado oficial, márcalo explícitamente como 'Pendiente' o 'No verificado'. Mantén un tono institucional claro.",
+            "Eres un especialista sénior en derecho minero colombiano y cumplimiento técnico ante la Agencia Nacional de Minería (ANM). Redacta reportes formales, rigurosos y realistas en español con base exclusivamente en los datos entregados. Aplica referencias normativas pertinentes de Colombia (Ley 685 de 2001 / Código de Minas, Registro Minero Nacional / AnnA Minería, Programa de Trabajos y Obras - PTO, Formato Básico Minero - FBM, Licencia Ambiental / Plan de Manejo Ambiental, póliza minero-ambiental, canon superficiario, regalías, sistema de coordenadas MAGNA-SIRGAS Origen Nacional y controles de trazabilidad/custodia si involucra activos RWA). Nunca inventes números de resolución, radicados ni certificados inexistentes: si falta un soporte o radicado oficial, márcalo explícitamente como 'Pendiente' o 'No verificado'. Mantén un tono institucional claro." +
+            ANTI_HALLUCINATION_DIRECTIVE,
           input: `Genera el reporte estructurado para la ANM y su matriz de validación legal/normativa con base en este expediente:\n${JSON.stringify(dossierPayload, null, 2)}`,
           response_format: {
             type: "text",
@@ -618,7 +622,8 @@ async function startServer() {
         store: false,
         tools: [{ type: "google_search" }],
         system_instruction:
-          "Eres un verificador técnico de cumplimiento minero para Colombia. Consulta fuentes públicas oficiales de la Agencia Nacional de Minería (anm.gov.co, annamineria.anm.gov.co, datos.gov.co, minenergia.gov.co y otros portales .gov.co). Informa únicamente lo que esté respaldado explícitamente por resultados de búsqueda verificables. Si no aparece registro público exacto del título minero o titular, dilo claramente sin inventar estados, fechas, resoluciones ni códigos. Distingue con precisión entre fuentes oficiales del Estado colombiano (.gov.co / ANM) y referencias externas o medios de terceros. Responde en español conciso y estructurado.",
+          "Eres un verificador técnico de cumplimiento minero para Colombia. Consulta fuentes públicas oficiales de la Agencia Nacional de Minería (anm.gov.co, annamineria.anm.gov.co, datos.gov.co, minenergia.gov.co y otros portales .gov.co). Informa únicamente lo que esté respaldado explícitamente por resultados de búsqueda verificables. Si no aparece registro público exacto del título minero o titular, dilo claramente sin inventar estados, fechas, resoluciones ni códigos. Distingue con precisión entre fuentes oficiales del Estado colombiano (.gov.co / ANM) y referencias externas o medios de terceros. Responde en español conciso y estructurado." +
+          ANTI_HALLUCINATION_DIRECTIVE,
         input: `Verifica el estado legal y administrativo público en registros oficiales de la Agencia Nacional de Minería (ANM) de Colombia para:\n${searchQueryParts.join("\n")}\n\nIndica:\n1. Si se encontró coincidencia directa del título minero o titular en portales oficiales (anm.gov.co, AnnA Minería, datos.gov.co o .gov.co).\n2. Estado reportado (vigente, en trámite, suspendido, caducado, con requerimiento o no encontrado en fuentes públicas).\n3. Observaciones relevantes sobre licencias, sanciones, autos o trámites públicos.\n4. Qué verificación presencial o en AnnA Minería sigue siendo obligatoria.`,
       });
 
@@ -1190,6 +1195,239 @@ async function startServer() {
       message: valid
         ? "Compromiso SHA-256 verificado en tiempo constante: el atributo coincide sin alterar el registro público."
         : "El atributo o la sal no coinciden con el compromiso SHA-256 declarado.",
+    });
+  });
+
+  // 0g. Geo-Visión ANM — Live department, municipality, DANE & mineral records from datos.gov.co
+  app.get("/api/oracle/geo-anm", async (req, res) => {
+    const datasetParam = req.query.dataset === "are" ? "are" : "titulos";
+    const DATASETS_GEO = {
+      titulos: {
+        id: "42ha-fhvj",
+        name: "ANM RUCOM Explotador Minero Autorizado - Título Minero",
+        daneField: "codigo_dane",
+      },
+      are: {
+        id: "f385-sqmw",
+        name: "ANM RUCOM Explotador Minero Autorizado - Áreas de Reserva Especial",
+        daneField: "codigo_dane_unificado",
+      },
+    } as const;
+
+    const ds = DATASETS_GEO[datasetParam];
+    const rawDept = typeof req.query.departamento === "string" ? req.query.departamento.trim().toUpperCase() : "";
+    // Strict allowlist regex prevents SoQL injection
+    const deptFilter = rawDept && /^[A-ZÑÁÉÍÓÚÜ ]{2,40}$/.test(rawDept) ? rawDept : "";
+    const parsedLimit = Number.parseInt(String(req.query.limit ?? "25"), 10);
+    const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 10), 60) : 25;
+
+    const fetchGeoSocrata = async (params: Record<string, string>) => {
+      const url = new URL(`https://www.datos.gov.co/resource/${ds.id}.json`);
+      for (const [k, v] of Object.entries(params)) {
+        url.searchParams.set(k, v);
+      }
+      const resp = await fetch(url.toString(), {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!resp.ok) {
+        throw new Error(`datos.gov.co (${ds.id}) respondió HTTP ${resp.status}`);
+      }
+      return resp.json() as Promise<Array<Record<string, string>>>;
+    };
+
+    try {
+      const recordParams: Record<string, string> = {
+        $limit: String(limit),
+      };
+      const mineralParams: Record<string, string> = {
+        $select: "mineral,count(*) as total",
+        $group: "mineral",
+        $order: "total DESC",
+        $limit: "8",
+      };
+      if (deptFilter) {
+        recordParams.$where = `departamento = '${deptFilter}'`;
+        mineralParams.$where = `departamento = '${deptFilter}'`;
+      }
+
+      const [deptRows, mineralRows, sampleRows] = await Promise.all([
+        fetchGeoSocrata({
+          $select: "departamento,count(*) as total",
+          $group: "departamento",
+          $order: "total DESC",
+          $limit: "14",
+        }),
+        fetchGeoSocrata(mineralParams),
+        fetchGeoSocrata(recordParams),
+      ]);
+
+      const portalUrl = `https://www.datos.gov.co/d/${ds.id}`;
+      const departments = deptRows
+        .map((r) => ({
+          name: (r.departamento || "SIN ESPECIFICAR").trim(),
+          count: Number.parseInt(r.total ?? "0", 10) || 0,
+        }))
+        .filter((d) => d.count > 0);
+
+      const topMinerals = mineralRows
+        .map((r) => ({
+          name: (r.mineral || "SIN ESPECIFICAR").trim(),
+          count: Number.parseInt(r.total ?? "0", 10) || 0,
+        }))
+        .filter((m) => m.count > 0);
+
+      const records = sampleRows.map((r) => ({
+        codigoExpediente: (r.codigo_expediente || "No reportado").trim(),
+        titular: (r.nombre_persona || "No reportado").trim(),
+        mineral: (r.mineral || "No reportado").trim(),
+        municipio: (r.municipio || "No reportado").trim(),
+        departamento: (r.departamento || "No reportado").trim(),
+        codigoDane: (r[ds.daneField] || "No reportado").trim(),
+        datasetId: ds.id,
+        portalUrl,
+      }));
+
+      res.json({
+        fetchedAt: new Date().toISOString(),
+        datasetKey: datasetParam,
+        datasetId: ds.id,
+        datasetName: ds.name,
+        entity: "Agencia Nacional de Minería - ANM, Bogotá D.C.",
+        portalUrl,
+        selectedDepartment: deptFilter,
+        departments,
+        topMinerals,
+        records,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(502).json({
+        code: "GEO_ANM_API_ERROR",
+        message: `No fue posible obtener registros geográficos reales de la ANM en datos.gov.co: ${message}`,
+      });
+    }
+  });
+
+  // 0h. Unified Ecosystem Sync Status & Anti-Hallucination Model Manifest
+  app.get("/api/ecosystem/sync-status", async (_req, res) => {
+    const startMs = Date.now();
+    const datasetIds = ["si2v-pbq5", "xjzv-xx6n", "42ha-fhvj", "f385-sqmw", "74ct-m5y8"];
+    let anmOnline = false;
+    let totalRecords = 0;
+    let anmError: string | null = null;
+
+    try {
+      const counts = await Promise.all(
+        datasetIds.map(async (id) => {
+          const url = new URL(`https://www.datos.gov.co/resource/${id}.json`);
+          url.searchParams.set("$select", "count(*) as total");
+          const resp = await fetch(url.toString(), {
+            method: "GET",
+            headers: { Accept: "application/json" },
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status} en ${id}`);
+          }
+          const rows = (await resp.json()) as Array<Record<string, string>>;
+          return Number.parseInt(rows?.[0]?.total ?? "0", 10) || 0;
+        }),
+      );
+      anmOnline = true;
+      totalRecords = counts.reduce((acc, n) => acc + n, 0);
+    } catch (err) {
+      anmError = err instanceof Error ? err.message : String(err);
+    }
+
+    const latencyMs = Date.now() - startMs;
+    const syncedAt = new Date().toISOString();
+    const models = [
+      {
+        id: "gemini-helium",
+        endpoint: "POST /api/anm/report · POST /api/anm/verify-license",
+        purpose: "Redacción normativa ANM y contraste con fuentes públicas .gov.co",
+        apiVersion: "v1beta (Interactions API)",
+        guardrail: "Directiva anti-alucinación + Google Search grounding",
+        requiresPaidKey: false,
+      },
+      {
+        id: "gemini-decision-2",
+        endpoint: "POST /api/decisions/evaluate",
+        purpose: "Evaluación probabilística calibrada (noul, choice, score)",
+        apiVersion: "v1beta (Decisions API)",
+        guardrail: "Respuestas acotadas por rúbrica explícita y probabilidades",
+        requiresPaidKey: false,
+      },
+      {
+        id: "gemini-4-live-translate",
+        endpoint: "WS /live-translate",
+        purpose: "Traducción de voz en tiempo real 16kHz/24kHz PCM",
+        apiVersion: "v1beta (Live API)",
+        guardrail: "Puente WebSocket servidor; API key nunca enviada al cliente",
+        requiresPaidKey: false,
+      },
+      {
+        id: "gemini-nano-banana-3",
+        endpoint: "POST /api/layers/generate",
+        purpose: "Generación SVG por capas para diseño técnico",
+        apiVersion: "v1beta (Interactions API)",
+        guardrail: "Sanitización DOMPurify en navegador + requiere clave de pago",
+        requiresPaidKey: true,
+      },
+      {
+        id: "models/genie-4",
+        endpoint: "POST /api/genie/session",
+        purpose: "Entorno interactivo WebRTC con token efímero",
+        apiVersion: "v1beta (Live Interactions)",
+        guardrail: "Desactivado hasta configurar clave con facturación",
+        requiresPaidKey: true,
+      },
+    ];
+
+    const manifestPayload = canonicalJsonStringify({
+      anmOnline,
+      datasetCount: datasetIds.length,
+      geminiKeyConfigured: Boolean(getApiKey()),
+      googleMapsKeyConfigured: Boolean(process.env.VITE_GOOGLE_MAPS_API_KEY?.trim()),
+      models: models.map((m) => m.id),
+      syncedAt,
+      totalRecords,
+      zkpGroupId: ZKP_GROUP_ID,
+    });
+    const manifestDigest = await nodeSha256Hex(manifestPayload);
+
+    res.json({
+      syncedAt,
+      manifestId: `lmx-sync-${manifestDigest.slice(0, 12)}`,
+      manifestDigest,
+      anm: {
+        online: anmOnline,
+        latencyMs,
+        entity: "Agencia Nacional de Minería - ANM, Bogotá D.C.",
+        portalHost: "www.datos.gov.co",
+        totalRecords,
+        datasetCount: datasetIds.length,
+        error: anmError,
+      },
+      gemini: {
+        keyConfigured: Boolean(getApiKey()),
+        serverSideOnly: true,
+        antiHallucinationEnforced: true,
+      },
+      geoVision: {
+        anmLiveDataReady: true,
+        googleMapsKeyConfigured: Boolean(process.env.VITE_GOOGLE_MAPS_API_KEY?.trim()),
+      },
+      zkpOracle: {
+        groupId: ZKP_GROUP_ID,
+        algorithm: "Fiat-Shamir Schnorr + SHA-256 Merkle",
+        witnessLocation: "browser-memory-only",
+        environment: "staging-verificable",
+        mainnetContractActive: false,
+      },
+      models,
     });
   });
 

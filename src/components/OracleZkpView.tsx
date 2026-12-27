@@ -18,6 +18,7 @@ import {
 import type {
   CommitmentVerifyApiResponse,
   InventoryRecord,
+  NavTab,
   OracleDatasetLeaf,
   OracleSnapshotResponse,
   ZkpVerifyApiResponse,
@@ -31,9 +32,21 @@ import {
   verifyMerkleProof,
   type SchnorrProofBundle,
 } from "../utils/zkpMath";
+import GeoVisionAnmPanel from "./GeoVisionAnmPanel";
+import EcosystemSyncPanel from "./EcosystemSyncPanel";
+
+type OracleSubTab = "oracle" | "geovision" | "sync" | "politicas";
 
 interface OracleZkpViewProps {
   records: InventoryRecord[];
+  onNavigate?: (tab: NavTab) => void;
+  onSendToAnmReport?: (prefill: {
+    tituloMinero: string;
+    operador: string;
+    departamento: string;
+    municipio: string;
+    mineral: string;
+  }) => void;
 }
 
 const NUMBER_FORMAT = new Intl.NumberFormat("es-CO");
@@ -87,7 +100,12 @@ function downloadJson(filename: string, data: unknown) {
   URL.revokeObjectURL(url);
 }
 
-export default function OracleZkpView({ records }: OracleZkpViewProps) {
+export default function OracleZkpView({
+  records,
+  onNavigate,
+  onSendToAnmReport,
+}: OracleZkpViewProps) {
+  const [subTab, setSubTab] = useState<OracleSubTab>("oracle");
   // Live ANM Oracle Snapshot state
   const [snapshot, setSnapshot] = useState<OracleSnapshotResponse | null>(null);
   const [snapshotLoading, setSnapshotLoading] = useState(true);
@@ -400,6 +418,64 @@ export default function OracleZkpView({ records }: OracleZkpViewProps) {
         </button>
       </div>
 
+      {/* Synchronized Sub-Navigation inside Oracle #1 */}
+      <div
+        role="tablist"
+        aria-label="Módulos integrados de LuminaX Minerales Oracle #1"
+        className="flex flex-wrap items-center gap-1 rounded-lg border border-[#1e2633] bg-[#0f141c] p-1"
+      >
+        {(
+          [
+            { id: "oracle", label: "Oracle & ZKP" },
+            { id: "geovision", label: "Geo-Visión ANM" },
+            { id: "sync", label: "Orden Interno & Sync" },
+            { id: "politicas", label: "Políticas & Marca Unipersonal" },
+          ] as Array<{ id: OracleSubTab; label: string }>
+        ).map((tab) => {
+          const active = subTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setSubTab(tab.id)}
+              className={`rounded-md px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                active
+                  ? "bg-[#1e2633] text-amber-400"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {subTab === "geovision" && (
+        <GeoVisionAnmPanel onSendToAnmReport={onSendToAnmReport} />
+      )}
+
+      {subTab === "sync" && (
+        <EcosystemSyncPanel
+          mode="sync"
+          records={records}
+          merkleRoot={snapshot?.merkleRoot ?? null}
+          onNavigate={onNavigate}
+        />
+      )}
+
+      {subTab === "politicas" && (
+        <EcosystemSyncPanel
+          mode="politicas"
+          records={records}
+          merkleRoot={snapshot?.merkleRoot ?? null}
+          onNavigate={onNavigate}
+        />
+      )}
+
+      {subTab === "oracle" && (
+      <div className="space-y-6">
       {/* 4-column Architectural & Security Strip */}
       <section className="grid grid-cols-2 lg:grid-cols-4 rounded-lg border border-[#1e2633] bg-[#0f141c] divide-y lg:divide-y-0 lg:divide-x divide-[#1e2633]">
         <div className="p-5 space-y-1">
@@ -1077,6 +1153,8 @@ export default function OracleZkpView({ records }: OracleZkpViewProps) {
           )}
         </section>
       </div>
+      </div>
+      )}
     </div>
   );
 }
