@@ -80,6 +80,21 @@ function getImageBetaAi(): GoogleGenAI | null {
   return cachedImageBetaAi;
 }
 
+let cachedStandardAi: GoogleGenAI | null = null;
+let cachedStandardKey: string | undefined;
+function getStandardAi(): GoogleGenAI | null {
+  const key = getApiKey();
+  if (!key) return null;
+  if (!cachedStandardAi || cachedStandardKey !== key) {
+    cachedStandardKey = key;
+    cachedStandardAi = new GoogleGenAI({
+      apiKey: key,
+      httpOptions: { headers: USER_AGENT_HEADER },
+    });
+  }
+  return cachedStandardAi;
+}
+
 function formatUpstreamError(err: unknown, context: string): { status: number; message: string; code: string } {
   const raw = err instanceof Error ? err.message : String(err);
   const statusMatch =
@@ -281,11 +296,246 @@ async function startServer() {
       hasGeminiKey: Boolean(getApiKey()),
       capabilities: {
         decisionsApi: "gemini-decision-2",
+        anmReportGenerator: "gemini-helium",
         liveTranslate: "gemini-4-live-translate",
         layeredSvg: "gemini-nano-banana-3",
         interactiveWorld: "models/genie-4",
       },
     });
+  });
+
+  // 0. Automated ANM Report Generator + Legal/Regulatory Validation
+  app.post("/api/anm/report", async (req, res) => {
+    const standardAi = getStandardAi();
+    const decisionsAi = getDecisionsAi();
+    if (!standardAi || !decisionsAi) {
+      res.status(503).json({
+        code: "MISSING_API_KEY",
+        message: "No hay una clave GEMINI_API_KEY configurada en el servidor (Settings > Secrets).",
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const cleanStr = (val: unknown, max: number) =>
+      typeof val === "string" ? val.trim().slice(0, max) : "";
+
+    const tituloMinero = cleanStr(body.tituloMinero, 120);
+    const operador = cleanStr(body.operador, 160);
+    const departamento = cleanStr(body.departamento, 100);
+    const municipio = cleanStr(body.municipio, 100);
+    const mineral = cleanStr(body.mineral, 100);
+    const etapa = cleanStr(body.etapa, 80);
+    const areaHectareas = cleanStr(body.areaHectareas, 40);
+    const coordenadas = cleanStr(body.coordenadas, 160);
+    const reportType = cleanStr(body.reportType, 120) || "Diagnóstico de estado legal y normativo";
+    const resumenTecnico = cleanStr(body.resumenTecnico, 6000);
+    const observacionesAdicionales = cleanStr(body.observacionesAdicionales, 2000);
+    const soportes = Array.isArray(body.soportes)
+      ? body.soportes
+          .filter((item): item is string => typeof item === "string")
+          .map((item) => item.trim().slice(0, 140))
+          .slice(0, 20)
+      : [];
+    const faltantes = Array.isArray(body.faltantes)
+      ? body.faltantes
+          .filter((item): item is string => typeof item === "string")
+          .map((item) => item.trim().slice(0, 140))
+          .slice(0, 20)
+      : [];
+
+    if (!operador || !resumenTecnico) {
+      res.status(400).json({
+        code: "INVALID_INPUT",
+        message: "Ingresa al menos el titular/operador y el resumen técnico del expediente.",
+      });
+      return;
+    }
+
+    const dossierPayload = {
+      tipo_reporte: reportType,
+      titulo_o_radicado: tituloMinero || "No registrado (pendiente de verificación en RMN / AnnA Minería)",
+      titular_operador: operador,
+      ubicacion: [municipio, departamento].filter(Boolean).join(", ") || "No especificada",
+      mineral_principal: mineral || "No especificado",
+      etapa_contractual: etapa || "Exploración",
+      area_hectareas: areaHectareas || "No especificada",
+      coordenadas_o_datum: coordenadas || "No registradas (verificar sistema MAGNA-SIRGAS / Origen Nacional)",
+      soportes_declarados_disponibles: soportes,
+      soportes_pendientes_o_faltantes: faltantes,
+      resumen_tecnico: resumenTecnico,
+      observaciones_adicionales: observacionesAdicionales,
+    };
+
+    const reportSchema = {
+      type: "object",
+      properties: {
+        titulo: { type: "string" },
+        estadoLegalGlobal: {
+          type: "string",
+          enum: ["En regla", "Con observaciones", "Requiere subsanación", "Pendiente de soporte oficial"],
+        },
+        resumenEjecutivo: { type: "string" },
+        secciones: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              encabezado: { type: "string" },
+              contenido: { type: "string" },
+            },
+            required: ["encabezado", "contenido"],
+          },
+        },
+        matrizNormativa: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              norma: { type: "string" },
+              requisito: { type: "string" },
+              estado: {
+                type: "string",
+                enum: ["Cumple", "Parcial", "Pendiente", "No verificado"],
+              },
+              observacion: { type: "string" },
+            },
+            required: ["norma", "requisito", "estado", "observacion"],
+          },
+        },
+        riesgosYAlertas: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              riesgo: { type: "string" },
+              impacto: { type: "string", enum: ["Alto", "Medio", "Bajo"] },
+              accionRecomendada: { type: "string" },
+            },
+            required: ["riesgo", "impacto", "accionRecomendada"],
+          },
+        },
+        planSubsanacion: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              paso: { type: "string" },
+              responsable: { type: "string" },
+              plazoSugerido: { type: "string" },
+              evidenciaRequerida: { type: "string" },
+            },
+            required: ["paso", "responsable", "plazoSugerido", "evidenciaRequerida"],
+          },
+        },
+        clausulaVerificacion: { type: "string" },
+      },
+      required: [
+        "titulo",
+        "estadoLegalGlobal",
+        "resumenEjecutivo",
+        "secciones",
+        "matrizNormativa",
+        "riesgosYAlertas",
+        "planSubsanacion",
+        "clausulaVerificacion",
+      ],
+    };
+
+    try {
+      const [reportInteraction, decisionResult] = await Promise.all([
+        standardAi.interactions.create({
+          model: "gemini-helium",
+          store: false,
+          system_instruction:
+            "Eres un especialista sénior en derecho minero colombiano y cumplimiento técnico ante la Agencia Nacional de Minería (ANM). Redacta reportes formales, rigurosos y realistas en español con base exclusivamente en los datos entregados. Aplica referencias normativas pertinentes de Colombia (Ley 685 de 2001 / Código de Minas, Registro Minero Nacional / AnnA Minería, Programa de Trabajos y Obras - PTO, Formato Básico Minero - FBM, Licencia Ambiental / Plan de Manejo Ambiental, póliza minero-ambiental, canon superficiario, regalías, sistema de coordenadas MAGNA-SIRGAS Origen Nacional y controles de trazabilidad/custodia si involucra activos RWA). Nunca inventes números de resolución, radicados ni certificados inexistentes: si falta un soporte o radicado oficial, márcalo explícitamente como 'Pendiente' o 'No verificado'. Mantén un tono institucional claro.",
+          input: `Genera el reporte estructurado para la ANM y su matriz de validación legal/normativa con base en este expediente:\n${JSON.stringify(dossierPayload, null, 2)}`,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: reportSchema,
+          },
+        }),
+        decisionsAi.decisions.create({
+          model: "gemini-decision-2",
+          input: [
+            { type: "text", text: JSON.stringify(dossierPayload) + "\n" },
+            {
+              type: "text",
+              text: "Evalúa el rigor jurídico, normativo y documental de este expediente minero para la Agencia Nacional de Minería (ANM) en Colombia.",
+            },
+          ],
+          questions: {
+            evidencia_oficial_trazable: {
+              type: "noul",
+              instructions:
+                "Does this dossier contain concrete traceable official mining identifiers (such as an active title/contract code in RMN, official coordinates, and formal environmental/PTO documentation declared available)?",
+              criteria: {
+                true_description:
+                  "Includes specific title or filing ID, location/coordinates, and key mandatory legal/technical documents declared available.",
+                false_description:
+                  "Missing title/filing ID, missing critical regulatory supports, or relies only on informal statements.",
+              },
+            },
+            riesgo_juridico_anm: {
+              type: "choice",
+              instructions: "What is the primary legal/regulatory risk tier of this ANM dossier?",
+              criteria: {
+                bajo_listo_radicar:
+                  "Key legal, environmental, financial, and technical supports are complete and traceable.",
+                medio_requiere_soportes:
+                  "Core information is present, but specific mandatory documents or verifications remain pending.",
+                alto_bloqueo_legal:
+                  "Critical legal prerequisites (title code, environmental permit, policy, or PTO) are missing or unverified.",
+                otro: "Insufficient context or outside ANM mining compliance scope.",
+              },
+            },
+            madurez_normativa: {
+              type: "score",
+              instructions: "Rate the legal and regulatory readiness of this mining dossier from lowest to highest.",
+              criteria: [
+                "Draft only: lacks title code, coordinates, and most mandatory ANM supports.",
+                "Initial dossier: basic technical narrative present, missing multiple core legal obligations.",
+                "Substantially complete: structured dossier with most supports declared, pending final verification or signatures.",
+                "Filing-ready: traceable title ID, coordinates, PTO/environmental/financial obligations declared complete, ready for professional sign-off.",
+              ],
+            },
+          },
+        }),
+      ]);
+
+      const rawJson = reportInteraction.output_text?.trim();
+      if (!rawJson) {
+        res.status(502).json({
+          code: "EMPTY_REPORT",
+          message: "El modelo no devolvió contenido estructurado para el reporte ANM.",
+        });
+        return;
+      }
+
+      let parsedReport: unknown;
+      try {
+        parsedReport = JSON.parse(rawJson);
+      } catch {
+        res.status(502).json({
+          code: "INVALID_JSON",
+          message: "No fue posible interpretar la estructura JSON del reporte generado.",
+        });
+        return;
+      }
+
+      res.json({
+        generatedAt: new Date().toISOString(),
+        reportModel: "gemini-helium",
+        validationModel: "gemini-decision-2",
+        report: parsedReport,
+        validacionCalibrada: decisionResult.answers ?? null,
+        usage: decisionResult.usage ?? null,
+      });
+    } catch (err) {
+      const mapped = formatUpstreamError(err, "Generador de Reportes ANM");
+      res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
+    }
   });
 
   // 1. Gemini Decision 2 — Calibrated yes/no, choice, and rubric scoring (v1beta)

@@ -10,6 +10,7 @@ import type {
 } from "./types/lumina";
 import OverviewView from "./components/OverviewView";
 import InventoryView from "./components/InventoryView";
+import AnmReportView from "./components/AnmReportView";
 import EvaluatorView from "./components/EvaluatorView";
 import InterpreterView from "./components/InterpreterView";
 import StudioView from "./components/StudioView";
@@ -21,6 +22,7 @@ const STORAGE_PHASES_KEY = "luminax_phases_v1";
 const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
   { id: "resumen", label: "Resumen" },
   { id: "inventario", label: "Inventario" },
+  { id: "anm", label: "Reportes ANM" },
   { id: "evaluador", label: "Evaluador" },
   { id: "interprete", label: "Intérprete" },
   { id: "estudio", label: "Estudio" },
@@ -276,6 +278,15 @@ export default function App() {
             onCycleStatus={handleCycleStatus}
             onSendToEvaluator={handleSendToEvaluator}
             onResetDefaults={handleResetDefaults}
+          />
+        )}
+
+        {activeTab === "anm" && (
+          <AnmReportView
+            hasGeminiKey={hasGeminiKey}
+            anmRecords={records.filter(
+              (r) => r.kind === "documento_anm" || r.phase === 1 || r.phase === 5,
+            )}
           />
         )}
 

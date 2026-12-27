@@ -1,4 +1,4 @@
-export type NavTab = "resumen" | "inventario" | "evaluador" | "interprete" | "estudio";
+export type NavTab = "resumen" | "inventario" | "anm" | "evaluador" | "interprete" | "estudio";
 
 export type RecordKind =
   | "repositorio"
@@ -89,8 +89,67 @@ export interface HealthStatus {
   hasGeminiKey: boolean;
   capabilities: {
     decisionsApi: string;
+    anmReportGenerator?: string;
     liveTranslate: string;
     layeredSvg: string;
     interactiveWorld: string;
   };
+}
+
+export type AnmLegalStatus =
+  | "En regla"
+  | "Con observaciones"
+  | "Requiere subsanación"
+  | "Pendiente de soporte oficial";
+
+export interface AnmReportSection {
+  encabezado: string;
+  contenido: string;
+}
+
+export interface AnmNormativeRow {
+  norma: string;
+  requisito: string;
+  estado: "Cumple" | "Parcial" | "Pendiente" | "No verificado";
+  observacion: string;
+}
+
+export interface AnmRiskItem {
+  riesgo: string;
+  impacto: "Alto" | "Medio" | "Bajo";
+  accionRecomendada: string;
+}
+
+export interface AnmRemediationStep {
+  paso: string;
+  responsable: string;
+  plazoSugerido: string;
+  evidenciaRequerida: string;
+}
+
+export interface AnmGeneratedReport {
+  titulo: string;
+  estadoLegalGlobal: AnmLegalStatus;
+  resumenEjecutivo: string;
+  secciones: AnmReportSection[];
+  matrizNormativa: AnmNormativeRow[];
+  riesgosYAlertas: AnmRiskItem[];
+  planSubsanacion: AnmRemediationStep[];
+  clausulaVerificacion: string;
+}
+
+export interface AnmReportApiResponse {
+  id?: string;
+  generatedAt: string;
+  reportModel: string;
+  validationModel: string;
+  operador?: string;
+  tituloMinero?: string;
+  report: AnmGeneratedReport;
+  validacionCalibrada: Record<string, DecisionAnswer> | null;
+  usage?: {
+    total_input_tokens?: number;
+    total_output_tokens?: number;
+    total_tokens?: number;
+  } | null;
 }

@@ -201,10 +201,10 @@ export default function OverviewView({
               <span className="text-slate-600" aria-hidden="true">·</span>
               <button
                 type="button"
-                onClick={() => onNavigate("interprete")}
+                onClick={() => onNavigate("anm")}
                 className="text-sm font-medium text-slate-300 hover:text-slate-100 transition-colors cursor-pointer"
               >
-                Abrir intérprete en vivo
+                Generar reporte ANM
               </button>
             </div>
           </div>
