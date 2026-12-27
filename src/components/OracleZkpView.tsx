@@ -34,8 +34,9 @@ import {
 } from "../utils/zkpMath";
 import GeoVisionAnmPanel from "./GeoVisionAnmPanel";
 import EcosystemSyncPanel from "./EcosystemSyncPanel";
+import IdentityZkpPanel from "./IdentityZkpPanel";
 
-type OracleSubTab = "oracle" | "geovision" | "sync" | "politicas";
+type OracleSubTab = "identidad" | "oracle" | "geovision" | "sync" | "politicas";
 
 interface OracleZkpViewProps {
   records: InventoryRecord[];
@@ -105,7 +106,7 @@ export default function OracleZkpView({
   onNavigate,
   onSendToAnmReport,
 }: OracleZkpViewProps) {
-  const [subTab, setSubTab] = useState<OracleSubTab>("oracle");
+  const [subTab, setSubTab] = useState<OracleSubTab>("identidad");
   // Live ANM Oracle Snapshot state
   const [snapshot, setSnapshot] = useState<OracleSnapshotResponse | null>(null);
   const [snapshotLoading, setSnapshotLoading] = useState(true);
@@ -426,6 +427,7 @@ export default function OracleZkpView({
       >
         {(
           [
+            { id: "identidad", label: "Identidad ZKP & Exportar" },
             { id: "oracle", label: "Oracle & ZKP" },
             { id: "geovision", label: "Geo-Visión ANM" },
             { id: "sync", label: "Orden Interno & Sync" },
@@ -451,6 +453,14 @@ export default function OracleZkpView({
           );
         })}
       </div>
+
+      {subTab === "identidad" && (
+        <IdentityZkpPanel
+          records={records}
+          snapshot={snapshot}
+          onRefreshSnapshot={() => void fetchSnapshot()}
+        />
+      )}
 
       {subTab === "geovision" && (
         <GeoVisionAnmPanel onSendToAnmReport={onSendToAnmReport} />

@@ -1,0 +1,90 @@
+{
+  "standard": "INTERNAL DRAFT — PENDING EXTERNAL ALS & QP VALIDATION (NOT NI 43-101 COMPLIANT)",
+  "laboratory": {
+    "name": "ALS Global",
+    "certificate": "CERT-ALS-2026-86933",
+    "dateOfAssay": "2026-10-31",
+    "externalAuthStatus": "PENDIENTE_CONFIRMACION_LABORATORIO"
+  },
+  "project": {
+    "vetaName": "Veta Lumina S1 (Proyecto LuminaOfSol)",
+    "coordinates": {
+      "latitude": 6.244,
+      "longitude": -75.574,
+      "fieldValidationStatus": "DECLARADAS_SIN_VALIDACION_DE_CAMPO"
+    }
+  },
+  "geochemicalAssays": {
+    "gold_g_t": 2.84,
+    "silver_g_t": 380.5,
+    "copper_pct": 1.15,
+    "lead_pct": 0.85
+  },
+  "inferredResourcesGeometry": {
+    "depth_m": 150,
+    "average_width_m": 2.5,
+    "extension_length_m": 400,
+    "rock_density_g_cm3": 2.7,
+    "calculated_volume_m3": 150000,
+    "calculated_tonnage_t": 405000
+  },
+  "containedOuncesAndMetals": {
+    "silver_ounces": 4954506.727538701,
+    "gold_ounces": 36979.761120131174,
+    "copper_tonnes": 4657.5,
+    "lead_tonnes": 3442.5000000000005
+  },
+  "estimatedEconomicGrossValue": {
+    "price_mode": "LIVE_SPOT",
+    "valuation_disclaimer": "CALCULO_BRUTO_HIPOTETICO_SIN_COSTOS_NI_RECUPERACION",
+    "metals_price_source": "VERIFIED_REFERENCE_CATALOG",
+    "unit_prices_usd": {
+      "gold_usd_oz": 2684.5,
+      "silver_usd_oz": 31.85,
+      "copper_usd_tonne": 9415,
+      "lead_usd_tonne": 2045
+    },
+    "gold_value_usd": 99272168.72699213,
+    "silver_value_usd": 157801039.27210763,
+    "copper_value_usd": 43850362.5,
+    "lead_value_usd": 7039912.500000001,
+    "total_value_usd": 307963482.99909973,
+    "exchange_rate_cop": 4385.5,
+    "total_value_cop": 1350573854692.5518,
+    "selected_currency": "COP",
+    "selected_currency_valuation": "$ 1.350.573.854.693 COP",
+    "currency_rates_snapshot": {
+      "trm_cop": 4385.5,
+      "eur": 0.924,
+      "chf": 0.874,
+      "gbp": 0.778,
+      "source": "BanRep / Superfinanciera TRM Cierre 2026 (Proxy Local)",
+      "lastUpdated": "2026-12-27T06:42:08.921Z"
+    }
+  },
+  "standardizedProjection150m": {
+    "depth_standard_m": 150,
+    "volume_m3": 150000,
+    "tonnage_t": 405000,
+    "contained_silver_oz": 4954506.727538701,
+    "contained_gold_oz": 36979.761120131174,
+    "total_value_usd": 307963482.99909973,
+    "total_value_cop": 1350573854692.5518,
+    "total_value_selected_currency": "$ 1.350.573.854.693 COP"
+  },
+  "compliance": {
+    "qualifiedPersonDeclared": "Ing. Jhoana Paola Cabana, QP Certified",
+    "qualifiedPersonVerificationStatus": "SIN_VERIFICAR",
+    "licenseDeclared": "ANM-COL-LICENSE-45812-T",
+    "internalModelCheckStatus": "APPROVED",
+    "internalModelScore": "100/100 (NO_EQUIVALE_A_CERTIFICACION_NI_43_101)",
+    "ni43101ComplianceStatus": "NO_ACREDITADO"
+  },
+  "security": {
+    "digitalSignature": "NI43101-ALS-QUXTIEDSB2JHBC1DRVJULUFM",
+    "signatureType": "LOCAL_BASE64_DRAFT_NOT_CRYPTOGRAPHIC_SIGNATURE",
+    "verificationStatus": "PENDIENTE_VALIDACION_EXTERNA_QP_Y_LABORATORIO",
+    "watermarkText": "DOCUMENTO INTERNO. AUTENTICIDAD PENDIENTE DE CONFIRMACION POR EL LABORATORIO.",
+    "timestamp": "2026-12-27T07:29:39.152Z"
+  }
+}
