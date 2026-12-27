@@ -538,6 +538,185 @@ async function startServer() {
     }
   });
 
+  // 0b. Automated ANM Official Registry Verification (Google Search Grounding + Decision 2)
+  app.post("/api/anm/verify-license", async (req, res) => {
+    const standardAi = getStandardAi();
+    const decisionsAi = getDecisionsAi();
+    if (!standardAi || !decisionsAi) {
+      res.status(503).json({
+        code: "MISSING_API_KEY",
+        message: "No hay una clave GEMINI_API_KEY configurada en el servidor (Settings > Secrets).",
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const cleanStr = (val: unknown, max: number) =>
+      typeof val === "string" ? val.trim().slice(0, max) : "";
+
+    const tituloMinero = cleanStr(body.tituloMinero, 120);
+    const operador = cleanStr(body.operador, 160);
+    const departamento = cleanStr(body.departamento, 100);
+    const municipio = cleanStr(body.municipio, 100);
+    const mineral = cleanStr(body.mineral, 100);
+
+    if (!tituloMinero && !operador) {
+      res.status(400).json({
+        code: "INVALID_INPUT",
+        message: "Ingresa el código de título minero / radicado o el titular/operador para consultar registros oficiales de la ANM.",
+      });
+      return;
+    }
+
+    const searchQueryParts = [
+      tituloMinero ? `Título minero o expediente: ${tituloMinero}` : "",
+      operador ? `Titular / Operador: ${operador}` : "",
+      [municipio, departamento].filter(Boolean).length > 0
+        ? `Ubicación: ${[municipio, departamento].filter(Boolean).join(", ")}, Colombia`
+        : "Colombia",
+      mineral ? `Mineral: ${mineral}` : "",
+    ].filter(Boolean);
+    const querySummary = searchQueryParts.join(" · ");
+
+    const isOfficialGovDomain = (urlStr: string): { domain: string; isOfficial: boolean } => {
+      try {
+        const parsed = new URL(urlStr);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+          return { domain: "", isOfficial: false };
+        }
+        const host = parsed.hostname.toLowerCase();
+        const isOfficial =
+          host === "anm.gov.co" ||
+          host.endsWith(".anm.gov.co") ||
+          host === "datos.gov.co" ||
+          host.endsWith(".datos.gov.co") ||
+          host === "minenergia.gov.co" ||
+          host.endsWith(".minenergia.gov.co") ||
+          host === "gov.co" ||
+          host.endsWith(".gov.co");
+        return { domain: host, isOfficial };
+      } catch {
+        return { domain: "", isOfficial: false };
+      }
+    };
+
+    try {
+      const searchInteraction = await standardAi.interactions.create({
+        model: "gemini-helium",
+        store: false,
+        tools: [{ type: "google_search" }],
+        system_instruction:
+          "Eres un verificador técnico de cumplimiento minero para Colombia. Consulta fuentes públicas oficiales de la Agencia Nacional de Minería (anm.gov.co, annamineria.anm.gov.co, datos.gov.co, minenergia.gov.co y otros portales .gov.co). Informa únicamente lo que esté respaldado explícitamente por resultados de búsqueda verificables. Si no aparece registro público exacto del título minero o titular, dilo claramente sin inventar estados, fechas, resoluciones ni códigos. Distingue con precisión entre fuentes oficiales del Estado colombiano (.gov.co / ANM) y referencias externas o medios de terceros. Responde en español conciso y estructurado.",
+        input: `Verifica el estado legal y administrativo público en registros oficiales de la Agencia Nacional de Minería (ANM) de Colombia para:\n${searchQueryParts.join("\n")}\n\nIndica:\n1. Si se encontró coincidencia directa del título minero o titular en portales oficiales (anm.gov.co, AnnA Minería, datos.gov.co o .gov.co).\n2. Estado reportado (vigente, en trámite, suspendido, caducado, con requerimiento o no encontrado en fuentes públicas).\n3. Observaciones relevantes sobre licencias, sanciones, autos o trámites públicos.\n4. Qué verificación presencial o en AnnA Minería sigue siendo obligatoria.`,
+      });
+
+      const findingsSummary = searchInteraction.output_text?.trim() ?? "";
+
+      const sourcesMap = new Map<
+        string,
+        { url: string; title: string; domain: string; isOfficialGov: boolean }
+      >();
+
+      for (const step of searchInteraction.steps ?? []) {
+        if (step.type === "model_output") {
+          for (const block of step.content ?? []) {
+            if (block.type === "text") {
+              for (const ann of block.annotations ?? []) {
+                if (ann.type === "url_citation" && ann.url && !sourcesMap.has(ann.url)) {
+                  const { domain, isOfficial } = isOfficialGovDomain(ann.url);
+                  if (domain) {
+                    sourcesMap.set(ann.url, {
+                      url: ann.url,
+                      title: ann.title || domain,
+                      domain,
+                      isOfficialGov: isOfficial,
+                    });
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const sources = Array.from(sourcesMap.values()).sort(
+        (a, b) => Number(b.isOfficialGov) - Number(a.isOfficialGov),
+      );
+      const officialSourcesCount = sources.filter((s) => s.isOfficialGov).length;
+
+      const decisionInput = {
+        consulta: { tituloMinero, operador, departamento, municipio, mineral },
+        resumen_busqueda_publica: findingsSummary.slice(0, 6000),
+        fuentes_oficiales_gov_co_encontradas: officialSourcesCount,
+        total_fuentes_citadas: sources.length,
+        dominios_citados: sources.map((s) => s.domain).slice(0, 15),
+      };
+
+      const decisionResult = await decisionsAi.decisions.create({
+        model: "gemini-decision-2",
+        input: [
+          { type: "text", text: JSON.stringify(decisionInput) + "\n" },
+          {
+            type: "text",
+            text: "Evalúa si los hallazgos públicos respaldan una coincidencia verificable con los registros oficiales de la Agencia Nacional de Minería (ANM) de Colombia.",
+          },
+        ],
+        questions: {
+          coincidencia_oficial_anm: {
+            type: "noul",
+            instructions:
+              "Do the search findings and cited .gov.co/ANM sources confirm a direct, verifiable match for the specified mining title code or operator in official Colombian mining records?",
+            criteria: {
+              true_description:
+                "Explicitly matched the specific title ID or operator inside official ANM/.gov.co public records with traceable details.",
+              false_description:
+                "No direct match found, only generic portal pages, ambiguous results, or non-official third-party mentions.",
+            },
+          },
+          estado_contraste_anm: {
+            type: "choice",
+            instructions: "Classify the official public verification outcome for this mining license.",
+            criteria: {
+              vigente_encontrado:
+                "Direct match found in official public records indicating an active/valid title or license.",
+              con_requerimiento_o_alerta:
+                "Direct match found with notices, requirements, suspension, forfeiture, or legal alerts.",
+              no_encontrado_en_fuentes_publicas:
+                "No verifiable direct record of this exact license/title was found in public search results.",
+              otro: "Results are ambiguous or insufficient to classify.",
+            },
+          },
+          confianza_documental_publica: {
+            type: "score",
+            instructions: "Score the strength of public official evidence retrieved for this mining license.",
+            criteria: [
+              "No evidence: no direct mention found in public official ANM or .gov.co records.",
+              "Weak reference: only generic ANM pages or third-party mentions without exact title match.",
+              "Partial official match: referenced in an official .gov.co source, pending full status confirmation in AnnA Minería.",
+              "Strong official match: exact title/operator record found on ANM/.gov.co with clear current legal status.",
+            ],
+          },
+        },
+      });
+
+      res.json({
+        checkedAt: new Date().toISOString(),
+        querySummary,
+        searchModel: "gemini-helium",
+        validationModel: "gemini-decision-2",
+        findingsSummary:
+          findingsSummary ||
+          "No se obtuvieron hallazgos públicos concluyentes para los parámetros indicados.",
+        sources,
+        officialSourcesCount,
+        calibratedMatch: decisionResult.answers ?? null,
+      });
+    } catch (err) {
+      const mapped = formatUpstreamError(err, "Validación de Registros Oficiales ANM");
+      res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
+    }
+  });
+
   // 1. Gemini Decision 2 — Calibrated yes/no, choice, and rubric scoring (v1beta)
   app.post("/api/decisions/evaluate", async (req, res) => {
     const decisionsAi = getDecisionsAi();

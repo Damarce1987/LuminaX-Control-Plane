@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   FileText,
   Loader2,
@@ -9,14 +9,20 @@ import {
   Square,
   Trash2,
   FolderOpen,
+  ShieldCheck,
+  ExternalLink,
+  SearchCheck,
+  RotateCcw,
 } from "lucide-react";
 import type {
   AnmLegalStatus,
+  AnmLicenseVerificationResponse,
   AnmNormativeRow,
   AnmReportApiResponse,
   DecisionAnswer,
   InventoryRecord,
 } from "../types/lumina";
+import { isSafeHttpUrl } from "../utils/secretScanner";
 
 interface AnmReportViewProps {
   hasGeminiKey: boolean;
@@ -72,6 +78,13 @@ const RISK_CHOICE_LABELS: Record<string, string> = {
   otro: "Por confirmar mediante revisión humana",
 };
 
+const MATCH_CHOICE_LABELS: Record<string, string> = {
+  vigente_encontrado: "Coincidencia encontrada (vigente / activo)",
+  con_requerimiento_o_alerta: "Coincidencia con requerimiento o alerta legal",
+  no_encontrado_en_fuentes_publicas: "No encontrado en fuentes públicas consultadas",
+  otro: "Resultado ambiguo (requiere revisión en AnnA Minería)",
+};
+
 function formatPct(val: number): string {
   return `${Math.round(val * 1000) / 10}%`;
 }
@@ -96,6 +109,7 @@ function reportToMarkdown(entry: AnmReportApiResponse): string {
     `- **Fecha de generación:** ${entry.generatedAt.slice(0, 10)}`,
     `- **Titular / Operador:** ${entry.operador || "No especificado"}`,
     `- **Título / Radicado:** ${entry.tituloMinero || "No registrado"}`,
+    `- **Ubicación:** ${[entry.municipio, entry.departamento].filter(Boolean).join(", ") || "No especificada"}`,
     `- **Estado legal global:** ${r.estadoLegalGlobal}`,
     "",
     "## Resumen ejecutivo",
@@ -132,6 +146,24 @@ function reportToMarkdown(entry: AnmReportApiResponse): string {
     );
   }
   lines.push("", "## Cláusula de verificación", r.clausulaVerificacion, "");
+
+  if (entry.licenseVerification) {
+    const lv = entry.licenseVerification;
+    lines.push("## Validación frente a registros públicos ANM", "");
+    lines.push(`- **Fecha de consulta:** ${lv.checkedAt.slice(0, 10)}`);
+    lines.push(`- **Parámetros:** ${lv.querySummary}`);
+    lines.push(`- **Fuentes oficiales (.gov.co / ANM):** ${lv.officialSourcesCount}`);
+    lines.push("", lv.findingsSummary, "");
+    if (lv.sources.length > 0) {
+      lines.push("### Fuentes citadas", "");
+      for (const s of lv.sources) {
+        const tag = s.isOfficialGov ? "Oficial (.gov.co)" : "Referencia externa";
+        lines.push(`- [${s.title}](${s.url}) — ${tag} (${s.domain})`);
+      }
+      lines.push("");
+    }
+  }
+
   return lines.join("\n");
 }
 
@@ -169,6 +201,57 @@ export default function AnmReportView({ hasGeminiKey, anmRecords }: AnmReportVie
   const [currentReport, setCurrentReport] = useState<AnmReportApiResponse | null>(null);
   const [history, setHistory] = useState<AnmReportApiResponse[]>(loadHistory);
 
+  // Official ANM registry verification state
+  const [autoVerifyLicense, setAutoVerifyLicense] = useState(true);
+  const [verifyLoading, setVerifyLoading] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [licenseVerification, setLicenseVerification] =
+    useState<AnmLicenseVerificationResponse | null>(null);
+
+  // Regulatory audit history filters
+  const [filterLegalStatus, setFilterLegalStatus] = useState<AnmLegalStatus | "todos">("todos");
+  const [filterDepartment, setFilterDepartment] = useState<string>("todos");
+  const [filterAnmContrast, setFilterAnmContrast] = useState<string>("todos");
+
+  const availableDepartments = useMemo(() => {
+    const set = new Set<string>();
+    history.forEach((item) => {
+      const dept = item.departamento?.trim();
+      set.add(dept && dept.length > 0 ? dept : "Sin especificar");
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "es"));
+  }, [history]);
+
+  const filteredHistory = useMemo(() => {
+    return history.filter((item) => {
+      if (filterLegalStatus !== "todos" && item.report.estadoLegalGlobal !== filterLegalStatus) {
+        return false;
+      }
+      if (filterDepartment !== "todos") {
+        const dept = item.departamento?.trim() || "Sin especificar";
+        if (dept !== filterDepartment) return false;
+      }
+      if (filterAnmContrast !== "todos") {
+        const contrastChoice = item.licenseVerification?.calibratedMatch?.estado_contraste_anm;
+        const actual =
+          contrastChoice?.type === "choice" ? contrastChoice.choice : "sin_validar";
+        if (actual !== filterAnmContrast) return false;
+      }
+      return true;
+    });
+  }, [history, filterLegalStatus, filterDepartment, filterAnmContrast]);
+
+  const hasActiveFilters =
+    filterLegalStatus !== "todos" ||
+    filterDepartment !== "todos" ||
+    filterAnmContrast !== "todos";
+
+  const resetHistoryFilters = () => {
+    setFilterLegalStatus("todos");
+    setFilterDepartment("todos");
+    setFilterAnmContrast("todos");
+  };
+
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(history.slice(0, 12)));
@@ -195,6 +278,47 @@ export default function AnmReportView({ hasGeminiKey, anmRecords }: AnmReportVie
     setError(null);
   };
 
+  const runLicenseVerification = async (): Promise<AnmLicenseVerificationResponse | null> => {
+    if (!tituloMinero.trim() && !operador.trim()) {
+      setVerifyError(
+        "Ingresa un título minero / radicado o el titular/operador para validar frente a la ANM.",
+      );
+      return null;
+    }
+
+    setVerifyLoading(true);
+    setVerifyError(null);
+    try {
+      const res = await fetch("/api/anm/verify-license", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tituloMinero,
+          operador,
+          departamento,
+          municipio,
+          mineral,
+        }),
+      });
+      const data = (await res.json()) as AnmLicenseVerificationResponse & { message?: string };
+      if (!res.ok) {
+        setVerifyError(data.message ?? `Error al consultar ANM (HTTP ${res.status}).`);
+        return null;
+      }
+      setLicenseVerification(data);
+      return data;
+    } catch (err) {
+      setVerifyError(
+        err instanceof Error
+          ? err.message
+          : "No fue posible conectar con el servicio de validación ANM.",
+      );
+      return null;
+    } finally {
+      setVerifyLoading(false);
+    }
+  };
+
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
@@ -203,7 +327,7 @@ export default function AnmReportView({ hasGeminiKey, anmRecords }: AnmReportVie
     const faltantes = CHECKLIST_SUPPORTS.filter((s) => !checkedSupports.includes(s));
 
     try {
-      const res = await fetch("/api/anm/report", {
+      const reportPromise = fetch("/api/anm/report", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -223,6 +347,12 @@ export default function AnmReportView({ hasGeminiKey, anmRecords }: AnmReportVie
         }),
       });
 
+      const verifyPromise = autoVerifyLicense
+        ? runLicenseVerification()
+        : Promise.resolve(licenseVerification);
+
+      const [res, verifiedResult] = await Promise.all([reportPromise, verifyPromise]);
+
       const data = (await res.json()) as AnmReportApiResponse & { message?: string };
       if (!res.ok) {
         setError(data.message ?? `Error del servidor (HTTP ${res.status}).`);
@@ -234,6 +364,9 @@ export default function AnmReportView({ hasGeminiKey, anmRecords }: AnmReportVie
         id: `anm-${Date.now()}`,
         operador: operador.trim(),
         tituloMinero: tituloMinero.trim(),
+        departamento: departamento.trim(),
+        municipio: municipio.trim(),
+        licenseVerification: verifiedResult ?? null,
       };
       setCurrentReport(enriched);
       setHistory((prev) => [enriched, ...prev.slice(0, 11)]);
@@ -540,18 +673,197 @@ export default function AnmReportView({ hasGeminiKey, anmRecords }: AnmReportVie
             />
           </div>
 
-          <button
-            type="submit"
-            disabled={loading || !operador.trim() || !resumenTecnico.trim()}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium bg-amber-600 text-slate-950 rounded-md hover:bg-amber-500 disabled:opacity-40 transition-colors cursor-pointer"
-          >
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
-            <span>{loading ? "Generando y validando..." : "Generar reporte ANM"}</span>
-          </button>
+          <div className="pt-2 border-t border-[#1e2633] space-y-3">
+            <button
+              type="button"
+              onClick={() => setAutoVerifyLicense((v) => !v)}
+              className="w-full flex items-start gap-2 text-left py-1 rounded hover:bg-[#141a24] transition-colors cursor-pointer"
+            >
+              {autoVerifyLicense ? (
+                <CheckSquare className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              ) : (
+                <Square className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+              )}
+              <span className="text-xs text-slate-300 leading-snug">
+                Validar automáticamente el estado de la licencia frente a registros oficiales de la
+                ANM al generar el reporte
+              </span>
+            </button>
+
+            <div className="grid sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => void runLicenseVerification()}
+                disabled={verifyLoading || (!tituloMinero.trim() && !operador.trim())}
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-medium text-slate-200 border border-[#2a3446] bg-[#141a24] rounded-md hover:bg-[#1a2230] disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                {verifyLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                ) : (
+                  <SearchCheck className="w-3.5 h-3.5 text-amber-400" />
+                )}
+                <span>{verifyLoading ? "Consultando ANM..." : "Validar licencia en ANM"}</span>
+              </button>
+
+              <button
+                type="submit"
+                disabled={loading || !operador.trim() || !resumenTecnico.trim()}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium bg-amber-600 text-slate-950 rounded-md hover:bg-amber-500 disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
+                <span>{loading ? "Generando..." : "Generar reporte ANM"}</span>
+              </button>
+            </div>
+          </div>
         </form>
 
         {/* Report Output Column */}
         <section className="lg:col-span-7 space-y-6">
+          {/* Official ANM Registry Validation Panel */}
+          <div className="anm-print-surface border border-[#1e2633] bg-[#0f141c] rounded-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#1e2633] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-amber-400" />
+                <h2 className="text-sm font-semibold text-slate-100">
+                  Validación frente a registros oficiales ANM
+                </h2>
+              </div>
+              {(() => {
+                const activeVerification =
+                  currentReport?.licenseVerification ?? licenseVerification;
+                return activeVerification ? (
+                  <span className="text-xs font-mono text-slate-400 tabular-nums">
+                    {activeVerification.officialSourcesCount} fuente(s) .gov.co ·{" "}
+                    {activeVerification.checkedAt.slice(0, 10)}
+                  </span>
+                ) : null;
+              })()}
+            </div>
+
+            {verifyError && (
+              <div className="p-5 flex items-start gap-2.5 text-xs text-rose-300">
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <p>{verifyError}</p>
+              </div>
+            )}
+
+            {verifyLoading && (
+              <div className="p-6 flex items-center gap-2.5 text-xs text-slate-400">
+                <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                <span>
+                  Contrastando título minero y titular con fuentes públicas de anm.gov.co, AnnA
+                  Minería y datos.gov.co...
+                </span>
+              </div>
+            )}
+
+            {!verifyLoading &&
+              !verifyError &&
+              !(currentReport?.licenseVerification ?? licenseVerification) && (
+                <div className="p-5 text-xs text-slate-400 leading-relaxed">
+                  Haz clic en <span className="text-slate-200 font-medium">Validar licencia en ANM</span>{" "}
+                  o genera un reporte con la verificación automática activada para contrastar el
+                  título o titular frente a fuentes públicas oficiales colombianas.
+                </div>
+              )}
+
+            {!verifyLoading &&
+              (() => {
+                const lv = currentReport?.licenseVerification ?? licenseVerification;
+                if (!lv) return null;
+                const matchNoul = lv.calibratedMatch?.coincidencia_oficial_anm;
+                const matchChoice = lv.calibratedMatch?.estado_contraste_anm;
+                const matchScore = lv.calibratedMatch?.confianza_documental_publica;
+
+                return (
+                  <div className="divide-y divide-[#1e2633]">
+                    {lv.calibratedMatch && (
+                      <div className="grid sm:grid-cols-3 gap-4 px-5 py-4 bg-[#121822]">
+                        {matchNoul?.type === "noul" && (
+                          <div className="space-y-0.5">
+                            <p className="text-[11px] text-slate-400">Coincidencia oficial</p>
+                            <p
+                              className={`text-lg font-mono font-semibold tabular-nums ${
+                                matchNoul.noul >= 0.65
+                                  ? "text-emerald-400"
+                                  : matchNoul.noul <= 0.35
+                                    ? "text-rose-400"
+                                    : "text-amber-400"
+                              }`}
+                            >
+                              {formatPct(matchNoul.noul)}
+                            </p>
+                          </div>
+                        )}
+                        {matchChoice?.type === "choice" && (
+                          <div className="space-y-0.5">
+                            <p className="text-[11px] text-slate-400">Estado de contraste</p>
+                            <p className="text-xs font-medium text-amber-300 leading-snug">
+                              {MATCH_CHOICE_LABELS[matchChoice.choice] ?? matchChoice.choice}
+                            </p>
+                          </div>
+                        )}
+                        {matchScore?.type === "score" && (
+                          <div className="space-y-0.5">
+                            <p className="text-[11px] text-slate-400">Confianza pública</p>
+                            <p className="text-lg font-mono font-semibold text-slate-100 tabular-nums">
+                              {matchScore.score.toFixed(2)}{" "}
+                              <span className="text-xs font-normal text-slate-500">/ 3.00</span>
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="p-5 space-y-2">
+                      <p className="text-[11px] font-mono text-slate-500">{lv.querySummary}</p>
+                      <p className="text-sm text-slate-300 leading-relaxed whitespace-pre-line">
+                        {lv.findingsSummary}
+                      </p>
+                    </div>
+
+                    {lv.sources.length > 0 && (
+                      <div className="p-5 space-y-2.5">
+                        <p className="text-xs font-medium text-slate-300">
+                          Fuentes consultadas ({lv.sources.length})
+                        </p>
+                        <ul className="space-y-2">
+                          {lv.sources.map((src) =>
+                            isSafeHttpUrl(src.url) ? (
+                              <li
+                                key={src.url}
+                                className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <a
+                                  href={src.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1.5 text-slate-200 hover:text-amber-400 min-w-0"
+                                >
+                                  <span className="truncate">{src.title}</span>
+                                  <ExternalLink className="w-3 h-3 shrink-0" />
+                                </a>
+                                <span
+                                  className={
+                                    src.isOfficialGov
+                                      ? "text-emerald-400 font-medium whitespace-nowrap"
+                                      : "text-slate-500 whitespace-nowrap"
+                                  }
+                                >
+                                  {src.isOfficialGov
+                                    ? `Oficial · ${src.domain}`
+                                    : `Externa · ${src.domain}`}
+                                </span>
+                              </li>
+                            ) : null,
+                          )}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+          </div>
           <div className="anm-print-surface border border-[#1e2633] bg-[#0f141c] rounded-lg min-h-[420px] flex flex-col overflow-hidden">
             {/* Toolbar */}
             <div className="no-print px-5 py-3.5 border-b border-[#1e2633] flex flex-wrap items-center justify-between gap-2">
@@ -774,47 +1086,152 @@ export default function AnmReportView({ hasGeminiKey, anmRecords }: AnmReportVie
             )}
           </div>
 
-          {/* Local History */}
+          {/* Local History with Regulatory Audit Filters */}
           {history.length > 0 && (
             <section className="no-print border border-[#1e2633] bg-[#0f141c] rounded-lg overflow-hidden">
-              <div className="px-5 py-3 border-b border-[#1e2633] flex items-center justify-between">
+              <div className="px-5 py-3.5 border-b border-[#1e2633] flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-slate-300">
-                  Historial local de borradores ANM ({history.length})
+                  Auditoría de borradores ANM
                 </h3>
-                <span className="text-[11px] text-slate-500">Guardado en este navegador</span>
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  Mostrando {filteredHistory.length} de {history.length}
+                </span>
               </div>
-              <div className="divide-y divide-[#1e2633]">
-                {history.map((item) => (
-                  <div
-                    key={item.id ?? item.generatedAt}
-                    className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#141a24] transition-colors"
+
+              <div className="px-5 py-3 border-b border-[#1e2633] bg-[#121822] flex flex-col sm:flex-row sm:items-center gap-2.5 flex-wrap">
+                <select
+                  aria-label="Filtrar por estado legal de licencia"
+                  value={filterLegalStatus}
+                  onChange={(e) => setFilterLegalStatus(e.target.value as AnmLegalStatus | "todos")}
+                  className="rounded border border-[#2a3446] bg-[#090c10] px-2.5 py-1.5 text-xs text-slate-200 focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="todos">Estado legal: Todos</option>
+                  <option value="En regla">En regla</option>
+                  <option value="Con observaciones">Con observaciones</option>
+                  <option value="Requiere subsanación">Requiere subsanación</option>
+                  <option value="Pendiente de soporte oficial">Pendiente de soporte oficial</option>
+                </select>
+
+                <select
+                  aria-label="Filtrar por departamento"
+                  value={filterDepartment}
+                  onChange={(e) => setFilterDepartment(e.target.value)}
+                  className="rounded border border-[#2a3446] bg-[#090c10] px-2.5 py-1.5 text-xs text-slate-200 focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="todos">Departamento: Todos</option>
+                  {availableDepartments.map((dept) => (
+                    <option key={dept} value={dept}>
+                      {dept}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Filtrar por contraste en registro ANM"
+                  value={filterAnmContrast}
+                  onChange={(e) => setFilterAnmContrast(e.target.value)}
+                  className="rounded border border-[#2a3446] bg-[#090c10] px-2.5 py-1.5 text-xs text-slate-200 focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="todos">Contraste ANM: Todos</option>
+                  <option value="vigente_encontrado">Vigente / encontrado</option>
+                  <option value="con_requerimiento_o_alerta">Con requerimiento o alerta</option>
+                  <option value="no_encontrado_en_fuentes_publicas">No encontrado</option>
+                  <option value="sin_validar">Sin validar</option>
+                </select>
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={resetHistoryFilters}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-amber-400 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    <button
-                      type="button"
-                      onClick={() => setCurrentReport(item)}
-                      className="flex items-start gap-2.5 text-left min-w-0 flex-1 cursor-pointer"
-                    >
-                      <FolderOpen className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-slate-200 truncate">
-                          {item.report.titulo}
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          {item.generatedAt.slice(0, 10)} · {item.report.estadoLegalGlobal}
-                        </p>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Eliminar borrador"
-                      onClick={() => deleteHistoryItem(item.id)}
-                      className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Limpiar filtros</span>
+                  </button>
+                )}
               </div>
+
+              {filteredHistory.length === 0 ? (
+                <div className="px-5 py-8 text-center space-y-2">
+                  <p className="text-xs text-slate-400">
+                    Ningún borrador coincide con el estado legal o departamento seleccionado.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={resetHistoryFilters}
+                    className="text-xs font-medium text-amber-400 hover:text-amber-300 cursor-pointer"
+                  >
+                    Restablecer filtros
+                  </button>
+                </div>
+              ) : (
+                <div className="divide-y divide-[#1e2633]">
+                  {filteredHistory.map((item) => {
+                    const locationLabel = [item.municipio, item.departamento]
+                      .filter(Boolean)
+                      .join(", ");
+                    const contrastAns = item.licenseVerification?.calibratedMatch?.estado_contraste_anm;
+                    const contrastLabel =
+                      contrastAns?.type === "choice"
+                        ? contrastAns.choice === "vigente_encontrado"
+                          ? "ANM vigente"
+                          : contrastAns.choice === "con_requerimiento_o_alerta"
+                            ? "ANM con alerta"
+                            : contrastAns.choice === "no_encontrado_en_fuentes_publicas"
+                              ? "ANM sin registro público"
+                              : "ANM por revisar"
+                        : null;
+
+                    return (
+                      <div
+                        key={item.id ?? item.generatedAt}
+                        className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#141a24] transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCurrentReport(item);
+                            setLicenseVerification(item.licenseVerification ?? null);
+                          }}
+                          className="flex items-start gap-2.5 text-left min-w-0 flex-1 cursor-pointer"
+                        >
+                          <FolderOpen className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-slate-200 truncate">
+                              {item.report.titulo}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 mt-0.5">
+                              <span className="font-mono tabular-nums">
+                                {item.generatedAt.slice(0, 10)}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span className={LEGAL_STATUS_STYLE[item.report.estadoLegalGlobal]}>
+                                {item.report.estadoLegalGlobal}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{locationLabel || "Sin departamento"}</span>
+                              {contrastLabel && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-slate-400">{contrastLabel}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Eliminar borrador"
+                          onClick={() => deleteHistoryItem(item.id)}
+                          className="p-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           )}
         </section>

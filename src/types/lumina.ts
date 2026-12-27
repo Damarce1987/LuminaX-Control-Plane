@@ -145,11 +145,32 @@ export interface AnmReportApiResponse {
   validationModel: string;
   operador?: string;
   tituloMinero?: string;
+  departamento?: string;
+  municipio?: string;
   report: AnmGeneratedReport;
   validacionCalibrada: Record<string, DecisionAnswer> | null;
+  licenseVerification?: AnmLicenseVerificationResponse | null;
   usage?: {
     total_input_tokens?: number;
     total_output_tokens?: number;
     total_tokens?: number;
   } | null;
+}
+
+export interface AnmLicenseSource {
+  url: string;
+  title: string;
+  domain: string;
+  isOfficialGov: boolean;
+}
+
+export interface AnmLicenseVerificationResponse {
+  checkedAt: string;
+  querySummary: string;
+  searchModel: string;
+  validationModel: string;
+  findingsSummary: string;
+  sources: AnmLicenseSource[];
+  officialSourcesCount: number;
+  calibratedMatch: Record<string, DecisionAnswer> | null;
 }
