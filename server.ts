@@ -1,10 +1,22 @@
 import "dotenv/config";
 import express from "express";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createServer as createHttpServer } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
 import { GoogleGenAI, LiveServerMessage, Modality } from "@google/genai";
+import {
+  ZKP_GROUP_ID,
+  buildMerkleTree,
+  canonicalJsonStringify,
+  computeAttributeCommitment,
+  hashMerkleLeaf,
+  isSha256Hex,
+  verifyMerkleProof,
+  verifySchnorrProof,
+  type MerkleStep,
+} from "./src/utils/zkpMath.ts";
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === "production";
@@ -715,6 +727,470 @@ async function startServer() {
       const mapped = formatUpstreamError(err, "Validación de Registros Oficiales ANM");
       res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
     }
+  });
+
+  // 0c. Live Official ANM Open-Data Statistics (www.datos.gov.co — zero simulation)
+  app.get("/api/anm/official-stats", async (_req, res) => {
+    const DATASETS = {
+      rmnAnotaciones: {
+        id: "si2v-pbq5",
+        name: "ANM Títulos Mineros Anotaciones RMN (Estado jurídico Activo)",
+      },
+      rucomComercializadores: {
+        id: "xjzv-xx6n",
+        name: "ANM RUCOM Comercializadores/Consumidores Certificados",
+      },
+      rucomExplotadoresTitulo: {
+        id: "42ha-fhvj",
+        name: "ANM RUCOM Explotador Minero Autorizado - Título Minero",
+      },
+      rucomAre: {
+        id: "f385-sqmw",
+        name: "ANM RUCOM Explotador Minero Autorizado - Áreas de Reserva Especial",
+      },
+      rucomPlantas: {
+        id: "74ct-m5y8",
+        name: "ANM RUCOM Plantas De Beneficio Certificadas",
+      },
+    } as const;
+
+    const fetchSocrata = async (datasetId: string, params: Record<string, string>) => {
+      const url = new URL(`https://www.datos.gov.co/resource/${datasetId}.json`);
+      for (const [k, v] of Object.entries(params)) {
+        url.searchParams.set(k, v);
+      }
+      const resp = await fetch(url.toString(), {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!resp.ok) {
+        throw new Error(`datos.gov.co (${datasetId}) respondió HTTP ${resp.status}`);
+      }
+      return resp.json() as Promise<Array<Record<string, string>>>;
+    };
+
+    try {
+      const [
+        rmnCountRows,
+        comercializadoresRows,
+        explotadoresRows,
+        areRows,
+        plantasRows,
+        modalitiesRows,
+        deptRows,
+      ] = await Promise.all([
+        fetchSocrata(DATASETS.rmnAnotaciones.id, {
+          $select: "count(*) as total",
+        }),
+        fetchSocrata(DATASETS.rucomComercializadores.id, {
+          $select: "count(*) as total",
+        }),
+        fetchSocrata(DATASETS.rucomExplotadoresTitulo.id, {
+          $select: "count(*) as total",
+        }),
+        fetchSocrata(DATASETS.rucomAre.id, {
+          $select: "count(*) as total",
+        }),
+        fetchSocrata(DATASETS.rucomPlantas.id, {
+          $select: "count(*) as total",
+        }),
+        fetchSocrata(DATASETS.rmnAnotaciones.id, {
+          $select: "modalidad,count(*) as total",
+          $group: "modalidad",
+          $order: "total DESC",
+          $limit: "7",
+        }),
+        fetchSocrata(DATASETS.rucomExplotadoresTitulo.id, {
+          $select: "departamento,count(*) as total",
+          $group: "departamento",
+          $order: "total DESC",
+          $limit: "8",
+        }),
+      ]);
+
+      const toInt = (rows: Array<Record<string, string>>): number => {
+        const parsed = Number.parseInt(rows?.[0]?.total ?? "0", 10);
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+
+      const rmnTotal = toInt(rmnCountRows);
+      const comercializadoresTotal = toInt(comercializadoresRows);
+      const explotadoresTotal = toInt(explotadoresRows);
+      const areTotal = toInt(areRows);
+      const plantasTotal = toInt(plantasRows);
+
+      const portalBase = "https://www.datos.gov.co/d/";
+      const attribution = "Agencia Nacional de Minería - ANM, Bogotá D.C.";
+
+      const verificationCategories = [
+        {
+          id: "rmn_activos",
+          name: "Anotaciones RMN activas (Títulos)",
+          value: rmnTotal,
+          datasetId: DATASETS.rmnAnotaciones.id,
+          datasetName: DATASETS.rmnAnotaciones.name,
+          portalUrl: `${portalBase}${DATASETS.rmnAnotaciones.id}`,
+        },
+        {
+          id: "rucom_comercializadores",
+          name: "RUCOM Comercializadores certificados",
+          value: comercializadoresTotal,
+          datasetId: DATASETS.rucomComercializadores.id,
+          datasetName: DATASETS.rucomComercializadores.name,
+          portalUrl: `${portalBase}${DATASETS.rucomComercializadores.id}`,
+        },
+        {
+          id: "rucom_explotadores",
+          name: "RUCOM Explotadores con título",
+          value: explotadoresTotal,
+          datasetId: DATASETS.rucomExplotadoresTitulo.id,
+          datasetName: DATASETS.rucomExplotadoresTitulo.name,
+          portalUrl: `${portalBase}${DATASETS.rucomExplotadoresTitulo.id}`,
+        },
+        {
+          id: "rucom_are",
+          name: "RUCOM Áreas de Reserva Especial",
+          value: areTotal,
+          datasetId: DATASETS.rucomAre.id,
+          datasetName: DATASETS.rucomAre.name,
+          portalUrl: `${portalBase}${DATASETS.rucomAre.id}`,
+        },
+        {
+          id: "rucom_plantas",
+          name: "RUCOM Plantas certificadas",
+          value: plantasTotal,
+          datasetId: DATASETS.rucomPlantas.id,
+          datasetName: DATASETS.rucomPlantas.name,
+          portalUrl: `${portalBase}${DATASETS.rucomPlantas.id}`,
+        },
+      ].filter((item) => item.value > 0);
+
+      const rmnModalities = modalitiesRows
+        .map((row, idx) => ({
+          id: `mod-${idx}`,
+          name: (row.modalidad || "SIN ESPECIFICAR").trim(),
+          value: Number.parseInt(row.total ?? "0", 10) || 0,
+          datasetId: DATASETS.rmnAnotaciones.id,
+          datasetName: DATASETS.rmnAnotaciones.name,
+          portalUrl: `${portalBase}${DATASETS.rmnAnotaciones.id}`,
+        }))
+        .filter((item) => item.value > 0);
+
+      const topDepartments = deptRows
+        .map((row, idx) => ({
+          id: `dept-${idx}`,
+          name: (row.departamento || "SIN ESPECIFICAR").trim(),
+          value: Number.parseInt(row.total ?? "0", 10) || 0,
+          datasetId: DATASETS.rucomExplotadoresTitulo.id,
+          datasetName: DATASETS.rucomExplotadoresTitulo.name,
+          portalUrl: `${portalBase}${DATASETS.rucomExplotadoresTitulo.id}`,
+        }))
+        .filter((item) => item.value > 0);
+
+      const sources = [
+        {
+          datasetId: DATASETS.rmnAnotaciones.id,
+          name: DATASETS.rmnAnotaciones.name,
+          attribution,
+          portalUrl: `${portalBase}${DATASETS.rmnAnotaciones.id}`,
+          recordCount: rmnTotal,
+        },
+        {
+          datasetId: DATASETS.rucomComercializadores.id,
+          name: DATASETS.rucomComercializadores.name,
+          attribution,
+          portalUrl: `${portalBase}${DATASETS.rucomComercializadores.id}`,
+          recordCount: comercializadoresTotal,
+        },
+        {
+          datasetId: DATASETS.rucomExplotadoresTitulo.id,
+          name: DATASETS.rucomExplotadoresTitulo.name,
+          attribution,
+          portalUrl: `${portalBase}${DATASETS.rucomExplotadoresTitulo.id}`,
+          recordCount: explotadoresTotal,
+        },
+        {
+          datasetId: DATASETS.rucomAre.id,
+          name: DATASETS.rucomAre.name,
+          attribution,
+          portalUrl: `${portalBase}${DATASETS.rucomAre.id}`,
+          recordCount: areTotal,
+        },
+        {
+          datasetId: DATASETS.rucomPlantas.id,
+          name: DATASETS.rucomPlantas.name,
+          attribution,
+          portalUrl: `${portalBase}${DATASETS.rucomPlantas.id}`,
+          recordCount: plantasTotal,
+        },
+      ];
+
+      res.json({
+        fetchedAt: new Date().toISOString(),
+        entity: attribution,
+        portalHost: "www.datos.gov.co",
+        verificationCategories,
+        rmnModalities,
+        topDepartments,
+        sources,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(502).json({
+        code: "ANM_OFFICIAL_API_ERROR",
+        message: `No fue posible obtener los registros reales desde www.datos.gov.co (ANM): ${message}`,
+      });
+    }
+  });
+
+  // 0d. LuminaX Minerales (Oracle) #1 — Live Official ANM Snapshot + SHA-256 Merkle Root
+  const nodeSha256Hex = async (input: string): Promise<string> =>
+    crypto.createHash("sha256").update(input, "utf8").digest("hex");
+
+  app.get("/api/oracle/snapshot", async (_req, res) => {
+    const DATASETS = [
+      {
+        id: "rmn_activos",
+        datasetId: "si2v-pbq5",
+        name: "ANM Títulos Mineros Anotaciones RMN (Activo)",
+      },
+      {
+        id: "rucom_comercializadores",
+        datasetId: "xjzv-xx6n",
+        name: "ANM RUCOM Comercializadores/Consumidores Certificados",
+      },
+      {
+        id: "rucom_explotadores",
+        datasetId: "42ha-fhvj",
+        name: "ANM RUCOM Explotador Minero Autorizado - Título Minero",
+      },
+      {
+        id: "rucom_are",
+        datasetId: "f385-sqmw",
+        name: "ANM RUCOM Explotador Minero Autorizado - Áreas de Reserva Especial",
+      },
+      {
+        id: "rucom_plantas",
+        datasetId: "74ct-m5y8",
+        name: "ANM RUCOM Plantas De Beneficio Certificadas",
+      },
+    ] as const;
+
+    const entity = "Agencia Nacional de Minería - ANM, Bogotá D.C.";
+    const portalBase = "https://www.datos.gov.co/d/";
+    const fetchedAt = new Date().toISOString();
+
+    const fetchCount = async (datasetId: string): Promise<number> => {
+      const url = new URL(`https://www.datos.gov.co/resource/${datasetId}.json`);
+      url.searchParams.set("$select", "count(*) as total");
+      const resp = await fetch(url.toString(), {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!resp.ok) {
+        throw new Error(`datos.gov.co (${datasetId}) respondió HTTP ${resp.status}`);
+      }
+      const rows = (await resp.json()) as Array<Record<string, string>>;
+      const parsed = Number.parseInt(rows?.[0]?.total ?? "0", 10);
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+
+    try {
+      const counts = await Promise.all(DATASETS.map((ds) => fetchCount(ds.datasetId)));
+
+      const rawLeaves = DATASETS.map((ds, idx) => {
+        const recordCount = counts[idx];
+        const portalUrl = `${portalBase}${ds.datasetId}`;
+        const canonicalPayload = canonicalJsonStringify({
+          datasetId: ds.datasetId,
+          entity,
+          fetchedAt,
+          id: ds.id,
+          name: ds.name,
+          portalUrl,
+          recordCount,
+        });
+        return {
+          id: ds.id,
+          datasetId: ds.datasetId,
+          name: ds.name,
+          portalUrl,
+          recordCount,
+          canonicalPayload,
+        };
+      });
+
+      const leafHashes = await Promise.all(
+        rawLeaves.map((leaf) => hashMerkleLeaf(leaf.canonicalPayload, nodeSha256Hex)),
+      );
+      const { root: merkleRoot, proofs } = await buildMerkleTree(leafHashes, nodeSha256Hex);
+      const totalOfficialRecords = rawLeaves.reduce((sum, l) => sum + l.recordCount, 0);
+      const canonicalDigest = await nodeSha256Hex(
+        canonicalJsonStringify({
+          entity,
+          fetchedAt,
+          merkleRoot,
+          oracleName: "LuminaX Minerales (Oracle) #1",
+          totalOfficialRecords,
+        }),
+      );
+
+      res.json({
+        snapshotId: `lmx-orc1-${canonicalDigest.slice(0, 16)}`,
+        oracleName: "LuminaX Minerales (Oracle) #1",
+        environment: "staging-verificable",
+        fetchedAt,
+        entity,
+        portalHost: "www.datos.gov.co",
+        merkleAlgorithm: "SHA-256 (0x00 leaf / 0x01 node)",
+        merkleRoot,
+        canonicalDigest,
+        totalOfficialRecords,
+        leaves: rawLeaves.map((leaf, i) => ({
+          ...leaf,
+          leafHash: leafHashes[i],
+          merkleProof: proofs[i],
+        })),
+        zkpGroupId: ZKP_GROUP_ID,
+        mainnetContractActive: false,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(502).json({
+        code: "ORACLE_ANM_SNAPSHOT_ERROR",
+        message: `No fue posible construir el snapshot criptográfico desde www.datos.gov.co (ANM): ${message}`,
+      });
+    }
+  });
+
+  // 0e. LuminaX Minerales (Oracle) #1 — Independent ZKP Verifier (RFC 3526 Group 14 Schnorr)
+  app.post("/api/oracle/verify-zkp", async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+
+    // Actively enforce Zero-Knowledge boundary: refuse payloads that include private secrets
+    const forbiddenSecretKeys = [
+      "secret",
+      "witness",
+      "privateKey",
+      "nonce",
+      "rawSecret",
+      "passphrase",
+      "w",
+      "r",
+    ];
+    for (const key of forbiddenSecretKeys) {
+      if (Object.prototype.hasOwnProperty.call(body, key)) {
+        res.status(400).json({
+          code: "ZKP_BOUNDARY_VIOLATION",
+          message:
+            "Por seguridad, el verificador rechaza solicitudes que incluyan testigos privados, nonces o claves secretas. Envía únicamente la prueba pública (statementY, commitmentT, challengeC, responseZ, contextHash).",
+        });
+        return;
+      }
+    }
+
+    const proof = {
+      groupId: body.groupId as typeof ZKP_GROUP_ID,
+      statementY: typeof body.statementY === "string" ? body.statementY.trim() : "",
+      commitmentT: typeof body.commitmentT === "string" ? body.commitmentT.trim() : "",
+      challengeC: typeof body.challengeC === "string" ? body.challengeC.trim() : "",
+      responseZ: typeof body.responseZ === "string" ? body.responseZ.trim() : "",
+      contextHash: typeof body.contextHash === "string" ? body.contextHash.trim() : "",
+    };
+
+    try {
+      const { valid, checks } = await verifySchnorrProof(proof, nodeSha256Hex);
+      let message = "Prueba ZKP válida: demuestra conocimiento del testigo secreto vinculado al contexto sin revelarlo.";
+      if (!checks.formatValid) {
+        message = "Formato hexadecimal o rangos inválidos para el grupo RFC 3526 Group 14.";
+      } else if (!checks.subgroupValidY || !checks.subgroupValidT) {
+        message = "Fallo de membresía en el subgrupo de orden primo q (y o t inválidos).";
+      } else if (!checks.challengeMatched) {
+        message = "El reto Fiat-Shamir no coincide: la prueba o el contexto (Merkle Root) fueron alterados.";
+      } else if (!checks.equationMatched) {
+        message = "La ecuación g^z ≡ t · y^c (mod p) no se cumple: prueba manipulada o inválida.";
+      }
+
+      res.json({
+        valid,
+        groupId: ZKP_GROUP_ID,
+        checkedAt: new Date().toISOString(),
+        checks,
+        message,
+      });
+    } catch {
+      res.status(400).json({
+        code: "ZKP_VERIFY_ERROR",
+        message: "No fue posible verificar la prueba criptográfica con los parámetros recibidos.",
+      });
+    }
+  });
+
+  // 0f. LuminaX Minerales (Oracle) #1 — Constant-Time Selective Disclosure Commitment Verifier
+  app.post("/api/oracle/verify-commitment", async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const fieldLabel = typeof body.fieldLabel === "string" ? body.fieldLabel.trim() : "";
+    const attributeValue = typeof body.attributeValue === "string" ? body.attributeValue.trim() : "";
+    const saltHex = typeof body.saltHex === "string" ? body.saltHex.trim().toLowerCase() : "";
+    const expectedCommitment =
+      typeof body.commitmentHex === "string" ? body.commitmentHex.trim().toLowerCase() : "";
+    const merkleRootHex =
+      typeof body.merkleRootHex === "string" ? body.merkleRootHex.trim().toLowerCase() : "";
+    const merkleProof = Array.isArray(body.merkleProof) ? (body.merkleProof as MerkleStep[]) : null;
+
+    if (
+      !fieldLabel ||
+      fieldLabel.length > 100 ||
+      !attributeValue ||
+      attributeValue.length > 512 ||
+      !isSha256Hex(saltHex) ||
+      !isSha256Hex(expectedCommitment)
+    ) {
+      res.status(400).json({
+        code: "INVALID_COMMITMENT_INPUT",
+        message:
+          "Verifica que el campo (<=100), el valor (<=512), la sal hexadecimal (64 chars) y el compromiso SHA-256 (64 chars) sean válidos.",
+      });
+      return;
+    }
+
+    const computedCommitment = await computeAttributeCommitment(
+      fieldLabel,
+      attributeValue,
+      saltHex,
+      nodeSha256Hex,
+    );
+
+    const a = Buffer.from(computedCommitment, "hex");
+    const b = Buffer.from(expectedCommitment, "hex");
+    const commitmentMatched = a.length === b.length && crypto.timingSafeEqual(a, b);
+
+    let merkleVerified: boolean | null = null;
+    if (merkleRootHex && merkleProof) {
+      if (isSha256Hex(merkleRootHex) && merkleProof.length <= 16) {
+        merkleVerified = await verifyMerkleProof(
+          computedCommitment,
+          merkleProof,
+          merkleRootHex,
+          nodeSha256Hex,
+        );
+      } else {
+        merkleVerified = false;
+      }
+    }
+
+    const valid = commitmentMatched && (merkleVerified === null || merkleVerified);
+    res.json({
+      valid,
+      checkedAt: new Date().toISOString(),
+      computedCommitment,
+      merkleVerified,
+      message: valid
+        ? "Compromiso SHA-256 verificado en tiempo constante: el atributo coincide sin alterar el registro público."
+        : "El atributo o la sal no coinciden con el compromiso SHA-256 declarado.",
+    });
   });
 
   // 1. Gemini Decision 2 — Calibrated yes/no, choice, and rubric scoring (v1beta)

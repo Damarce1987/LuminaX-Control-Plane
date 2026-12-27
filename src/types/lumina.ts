@@ -1,4 +1,4 @@
-export type NavTab = "resumen" | "inventario" | "anm" | "evaluador" | "interprete" | "estudio";
+export type NavTab = "resumen" | "inventario" | "anm" | "oracle" | "evaluador" | "interprete" | "estudio";
 
 export type RecordKind =
   | "repositorio"
@@ -174,3 +174,85 @@ export interface AnmLicenseVerificationResponse {
   officialSourcesCount: number;
   calibratedMatch: Record<string, DecisionAnswer> | null;
 }
+
+export interface AnmOfficialSlice {
+  id: string;
+  name: string;
+  value: number;
+  datasetId: string;
+  datasetName: string;
+  portalUrl: string;
+}
+
+export interface AnmOfficialSourceMeta {
+  datasetId: string;
+  name: string;
+  attribution: string;
+  portalUrl: string;
+  recordCount: number;
+}
+
+export interface AnmOfficialStatsResponse {
+  fetchedAt: string;
+  entity: string;
+  portalHost: string;
+  verificationCategories: AnmOfficialSlice[];
+  rmnModalities: AnmOfficialSlice[];
+  topDepartments: AnmOfficialSlice[];
+  sources: AnmOfficialSourceMeta[];
+}
+
+export interface OracleMerkleProofStep {
+  position: "left" | "right";
+  hash: string;
+}
+
+export interface OracleDatasetLeaf {
+  id: string;
+  datasetId: string;
+  name: string;
+  portalUrl: string;
+  recordCount: number;
+  canonicalPayload: string;
+  leafHash: string;
+  merkleProof: OracleMerkleProofStep[];
+}
+
+export interface OracleSnapshotResponse {
+  snapshotId: string;
+  oracleName: string;
+  environment: "staging-verificable";
+  fetchedAt: string;
+  entity: string;
+  portalHost: string;
+  merkleAlgorithm: "SHA-256 (0x00 leaf / 0x01 node)";
+  merkleRoot: string;
+  canonicalDigest: string;
+  totalOfficialRecords: number;
+  leaves: OracleDatasetLeaf[];
+  zkpGroupId: string;
+  mainnetContractActive: false;
+}
+
+export interface ZkpVerifyApiResponse {
+  valid: boolean;
+  groupId: string;
+  checkedAt: string;
+  checks: {
+    formatValid: boolean;
+    subgroupValidY: boolean;
+    subgroupValidT: boolean;
+    challengeMatched: boolean;
+    equationMatched: boolean;
+  };
+  message: string;
+}
+
+export interface CommitmentVerifyApiResponse {
+  valid: boolean;
+  checkedAt: string;
+  computedCommitment: string;
+  merkleVerified: boolean | null;
+  message: string;
+}
+

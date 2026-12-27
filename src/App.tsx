@@ -11,6 +11,7 @@ import type {
 import OverviewView from "./components/OverviewView";
 import InventoryView from "./components/InventoryView";
 import AnmReportView from "./components/AnmReportView";
+import OracleZkpView from "./components/OracleZkpView";
 import EvaluatorView from "./components/EvaluatorView";
 import InterpreterView from "./components/InterpreterView";
 import StudioView from "./components/StudioView";
@@ -23,6 +24,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
   { id: "resumen", label: "Resumen" },
   { id: "inventario", label: "Inventario" },
   { id: "anm", label: "Reportes ANM" },
+  { id: "oracle", label: "Oracle #1" },
   { id: "evaluador", label: "Evaluador" },
   { id: "interprete", label: "Intérprete" },
   { id: "estudio", label: "Estudio" },
@@ -289,6 +291,8 @@ export default function App() {
             )}
           />
         )}
+
+        {activeTab === "oracle" && <OracleZkpView records={records} />}
 
         {activeTab === "evaluador" && (
           <EvaluatorView prefillRecord={evaluatorPrefill} hasGeminiKey={hasGeminiKey} />

@@ -23,6 +23,7 @@ import type {
   InventoryRecord,
 } from "../types/lumina";
 import { isSafeHttpUrl } from "../utils/secretScanner";
+import AnmStatusChart from "./AnmStatusChart";
 
 interface AnmReportViewProps {
   hasGeminiKey: boolean;
@@ -463,6 +464,13 @@ export default function AnmReportView({ hasGeminiKey, anmRecords }: AnmReportVie
           </p>
         </div>
       )}
+
+      <AnmStatusChart
+        history={history}
+        activeLegalFilter={filterLegalStatus}
+        onSelectLegalStatus={(st) => setFilterLegalStatus(st)}
+        onSelectDepartment={(dept) => setDepartamento(dept)}
+      />
 
       <div className="grid lg:grid-cols-12 gap-6 items-start">
         {/* Form Column */}

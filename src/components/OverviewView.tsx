@@ -93,8 +93,15 @@ export default function OverviewView({
               </button>
               <button
                 type="button"
+                onClick={() => onNavigate("oracle")}
+                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-slate-200 border border-[#2a3446] bg-[#141a24] rounded-md hover:bg-[#1a2230] hover:border-amber-500/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>Oracle #1 · ZKP</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => onNavigate("evaluador")}
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-slate-200 border border-[#2a3446] bg-[#141a24] rounded-md hover:bg-[#1a2230] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-400 hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <span>Evaluar expediente</span>
               </button>
