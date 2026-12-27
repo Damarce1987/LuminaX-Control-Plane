@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
-  "requestFramePermissions": [],
+  "name": "LuminaX Control Plane",
+  "description": "Centro de control canónico, cumplimiento ANM, inventario RWA/Solana y herramientas de IA para el ecosistema LuminaX.",
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
